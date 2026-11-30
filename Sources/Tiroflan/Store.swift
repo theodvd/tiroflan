@@ -468,6 +468,20 @@ final class Store: ObservableObject {
             .map { PreviousObjective(title: $0.title, status: $0.status, streak: $0.blockedStreak) }
     }
 
+    /// Résumé du créneau saisi dans le formulaire d'ajout ou de correction, sans rien enregistrer.
+    /// Le formulaire l'affiche, l'utilisateur le corrige, puis « Enregistrer » le garde avec ses objectifs.
+    ///
+    /// Exemple d'appel (depuis une vue) :
+    ///     let r = await store.suggestSummary(clientID: id, start: debut, end: fin)
+    func suggestSummary(clientID: UUID, start: Date, end: Date) async -> Result<SummaryResult, SummaryFailure> {
+        guard let c = client(clientID) else {
+            return .failure(SummaryFailure(message: "Choisis d'abord un client."))
+        }
+        return await summarizer.summarize(start: start, end: end, clientName: c.name,
+                                          previous: previousObjectives(for: clientID),
+                                          claudePath: data.settings.claudePath)
+    }
+
     /// Résumé d'une séance passée rédigé en arrière-plan, sans écran de validation (séance ajoutée à la main).
     /// Sans conversation Claude Code sur le créneau, la séance reste telle quelle.
     private func autoSummarize(_ id: UUID) {
@@ -859,11 +873,16 @@ final class Store: ObservableObject {
 
     // MARK: - Séances manuelles
 
-    func upsertSession(id: UUID?, clientID: UUID, start: Date, end: Date, title: String, note: String) {
+    /// Crée ou corrige une séance depuis le formulaire.
+    /// `suggestion` : résumé obtenu avec « Régénérer » ; ses objectifs sont gardés si la note n'est pas vide.
+    func upsertSession(id: UUID?, clientID: UUID, start: Date, end: Date, title: String, note: String,
+                       suggestion: SummaryResult? = nil) {
         // Un miroir se modifie sur le Mac où la séance a été notée.
         if let id, session(id)?.imported == true { return }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Note vidée après la suggestion : elle est écartée, le résumé en arrière-plan prendra le relais.
+        let kept = trimmed.isEmpty ? nil : suggestion
         if let id, let i = data.sessions.firstIndex(where: { $0.id == id }) {
             var s = data.sessions[i]
             let moved = s.start != start || s.end != end
@@ -875,6 +894,7 @@ final class Store: ObservableObject {
             s.title = cleanTitle
             s.note = trimmed
             s.reviewed = true
+            if let kept { applyObjectives(kept, to: &s) }
             syncCalendar(&s, wanted: s.calendarEventID != nil)
             data.sessions[i] = s
             commit()
@@ -882,6 +902,7 @@ final class Store: ObservableObject {
             if moved && trimmed.isEmpty { autoSummarize(s.id) }
         } else {
             var s = Session(clientID: clientID, start: start, end: end, title: cleanTitle, note: trimmed, reviewed: true)
+            if let kept { applyObjectives(kept, to: &s) }
             syncCalendar(&s, wanted: data.settings.writeToCalendar)
             let planned = replacePlannedSlots(for: s)
             data.sessions.append(s)
@@ -889,6 +910,14 @@ final class Store: ObservableObject {
             if trimmed.isEmpty { autoSummarize(s.id) }
             proposeExtension(for: s.clientID, shortfall: planned - s.duration)
         }
+    }
+
+    /// Objectifs repérés par Claude : rangés dans la séance et dans le suivi du client,
+    /// comme à l'écran « Séance terminée ».
+    private func applyObjectives(_ r: SummaryResult, to s: inout Session) {
+        s.objectives = r.objectives
+        s.claudeSessionCount = r.sourceCount
+        for o in r.objectives { updateRecord(o, clientID: s.clientID, at: s.end) }
     }
 
     func deleteSession(_ id: UUID) {

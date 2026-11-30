@@ -13,6 +13,11 @@ struct EditView: View {
     @State private var note = ""
     @State private var confirmDelete = false
     @State private var loaded = false
+    /// « Régénérer » : rédaction en cours, résultat gardé pour ses objectifs, légende sous la note.
+    @State private var generating = false
+    @State private var suggestion: SummaryResult?
+    @State private var summaryCaption: String?
+    @State private var summaryFailed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -66,14 +71,43 @@ struct EditView: View {
                     .padding(.horizontal, 12)
                     .frame(height: 38)
                     .fieldBox()
-                MicroLabel(text: "Ce que j'ai fait").padding(.top, 6)
-                TextEditor(text: $note)
-                    .font(.geist(13))
-                    .lineSpacing(3)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(height: 96)
-                    .fieldBox()
+                HStack {
+                    MicroLabel(text: "Ce que j'ai fait")
+                    Spacer()
+                    if !mirrored {
+                        Button("Régénérer", action: regenerate)
+                            .buttonStyle(CapsuleStyle(kind: .outline, height: 28))
+                            .disabled(generating || !valid)
+                            .opacity(generating || !valid ? 0.4 : 1)
+                            .help("Rédige le titre et la note d'après tes sessions Claude Code de ce créneau")
+                    }
+                }
+                .padding(.top, 6)
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $note)
+                        .font(.geist(13))
+                        .lineSpacing(3)
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                    if generating {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Je relis tes sessions Claude Code…").font(.geist(13)).foregroundStyle(Theme.muted)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(Color.white)
+                    }
+                }
+                .frame(height: 96)
+                .fieldBox()
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if let summaryCaption {
+                    Text(summaryCaption)
+                        .font(.geist(12))
+                        .foregroundStyle(summaryFailed ? Theme.ink : Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .disabled(mirrored)
 
@@ -115,7 +149,8 @@ struct EditView: View {
             Spacer()
             Button("Annuler") { store.route = .history }.buttonStyle(CapsuleStyle(kind: .outline, height: 44))
             Button("Enregistrer") {
-                store.upsertSession(id: sessionID, clientID: clientID, start: range.start, end: range.end, title: title, note: note)
+                store.upsertSession(id: sessionID, clientID: clientID, start: range.start, end: range.end, title: title, note: note,
+                                    suggestion: suggestion)
                 store.route = .history
             }
             .buttonStyle(CapsuleStyle(kind: .ink, height: 44))
@@ -143,6 +178,39 @@ struct EditView: View {
         let cal = Calendar.fr
         let t = cal.dateComponents([.hour, .minute], from: time)
         return cal.date(bySettingHour: t.hour ?? 0, minute: t.minute ?? 0, second: 0, of: day) ?? day
+    }
+
+    /// Demande à Claude le titre et la note du créneau saisi (client, jour, heures du formulaire).
+    /// Le résultat remplace le titre et la note ; rien n'est enregistré avant « Enregistrer ».
+    private func regenerate() {
+        let (start, end) = range
+        let client = clientID
+        generating = true
+        summaryFailed = false
+        summaryCaption = "Je relis les échanges de ce créneau, ça prend quelques secondes."
+        Task { @MainActor in
+            let result = await store.suggestSummary(clientID: client, start: start, end: end)
+            generating = false
+            switch result {
+            case .success(let r):
+                if !r.title.isEmpty { title = r.title }
+                note = r.text
+                suggestion = r
+                summaryCaption = Self.caption(r)
+            case .failure(let f):
+                summaryFailed = true
+                summaryCaption = f.message
+            }
+        }
+    }
+
+    /// Légende sous la note : nombre de sessions lues et heures réelles des échanges trouvés,
+    /// pour vérifier d'un coup d'œil que le créneau saisi est le bon.
+    private static func caption(_ r: SummaryResult) -> String {
+        let sessions = r.sourceCount > 1 ? "\(r.sourceCount) sessions" : "1 session"
+        var range = ""
+        if let a = r.firstAt, let b = r.lastAt { range = " (\(Fmt.time(a)) → \(Fmt.time(b)))" }
+        return "Suggéré d'après \(sessions) Claude Code\(range). Corrige-le avant d'enregistrer."
     }
 
     private func load() {
