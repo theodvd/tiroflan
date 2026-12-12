@@ -129,3 +129,4 @@ macOS peut redemander l'accès à l'agenda après une compilation : c'est normal
 - Objectif hebdo : « Heures par semaine » dans les réglages du client. Si une séance est plus courte que le créneau qu'elle remplace, Tiroflan propose d'allonger le prochain créneau de la semaine qui ne chevauche aucun événement (tous agendas visibles). Le manque est plafonné par ce qui reste à caser dans la semaine.
 - Séance ajoutée à la main sans note : le résumé Claude est rédigé en arrière-plan d'après les conversations Claude Code du créneau.
 - Résumés : le prompt nomme la personne par le prénom de la session macOS (`Summarizer.userFirstName`).
+- Résumés à deux comptes : si `~/.claude-2` existe (alias `claude2`), ses conversations sont lues aussi (`~/.claude-2/projects` pointe vers `~/.claude/projects`) et `claude -p` s'y replie (`CLAUDE_CONFIG_DIR`) quand le compte par défaut échoue ou atteint sa limite.

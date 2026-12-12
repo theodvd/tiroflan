@@ -23,7 +23,9 @@ struct SummaryFailure: Error, Sendable {
 /// Résumé d'une séance à partir des conversations Claude Code du même créneau.
 ///
 /// 1. Relit les transcriptions locales (~/.claude/projects/*/*.jsonl) entre le début et la fin de la séance.
-/// 2. Envoie les échanges à `claude -p` (abonnement Claude Code, pas de clé API).
+///    ~/.claude-2/projects pointe vers le même dossier : les sessions `claude2` sont donc lues aussi.
+/// 2. Envoie les échanges à `claude -p` (abonnement Claude Code, pas de clé API), avec le compte
+///    par défaut puis, en cas d'échec ou de limite atteinte, avec le compte ~/.claude-2.
 /// 3. Récupère un JSON : puces de résumé + objectifs (avance, bloqué, terminé).
 ///
 /// Exemple d'appel :
@@ -54,20 +56,55 @@ final class Summarizer: @unchecked Sendable {
             return .failure(SummaryFailure(message: "Claude Code introuvable. Indique son chemin dans les réglages."))
         }
         let prompt = buildPrompt(start: start, end: end, clientName: clientName, previous: previous, exchanges: collected.text)
-        switch runClaude(claude, prompt: prompt) {
-        case .failure(let failure):
-            return .failure(failure)
-        case .success(let output):
-            if let parsed = parse(output) {
-                return .success(SummaryResult(title: parsed.title, text: parsed.bullets.map { "• " + $0 }.joined(separator: "\n"),
-                                              objectives: parsed.objectives, sourceCount: collected.sessions,
-                                              firstAt: collected.first, lastAt: collected.last))
+
+        // On essaie chaque compte Claude Code tour à tour : si le premier n'a plus de crédit,
+        // le second prend le relais.
+        var lastFailure = SummaryFailure(message: "Claude n'a rien renvoyé. Réessaie.")
+        var rawFallback: String?
+        for account in accounts() {
+            switch runClaude(claude, prompt: prompt, configDir: account.configDir) {
+            case .failure(let failure):
+                lastFailure = SummaryFailure(message: "\(account.label) : \(failure.message)")
+            case .success(let output):
+                if let parsed = parse(output) {
+                    return .success(SummaryResult(title: parsed.title, text: parsed.bullets.map { "• " + $0 }.joined(separator: "\n"),
+                                                  objectives: parsed.objectives, sourceCount: collected.sessions,
+                                                  firstAt: collected.first, lastAt: collected.last))
+                }
+                let raw = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                if raw.isEmpty {
+                    lastFailure = SummaryFailure(message: "\(account.label) : Claude n'a rien renvoyé.")
+                } else if looksLikeLimit(raw) {
+                    lastFailure = SummaryFailure(message: "\(account.label) : \(raw.prefix(160))")
+                } else if rawFallback == nil {
+                    rawFallback = raw
+                }
             }
-            let raw = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !raw.isEmpty else { return .failure(SummaryFailure(message: "Claude n'a rien renvoyé. Réessaie.")) }
+        }
+        if let raw = rawFallback {
             return .success(SummaryResult(title: "", text: raw, objectives: [], sourceCount: collected.sessions,
                                           firstAt: collected.first, lastAt: collected.last))
         }
+        return .failure(lastFailure)
+    }
+
+    /// Comptes Claude Code à essayer, dans l'ordre : le compte par défaut (~/.claude),
+    /// puis le second (~/.claude-2, celui de l'alias `claude2`) s'il existe.
+    static func accounts() -> [(label: String, configDir: String?)] {
+        var list: [(label: String, configDir: String?)] = [("Compte claude", nil)]
+        let second = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude-2").path
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: second, isDirectory: &isDir), isDir.boolValue {
+            list.append(("Compte claude2", second))
+        }
+        return list
+    }
+
+    /// Repère une réponse qui signale une limite d'usage ou un manque de crédit au lieu d'un résumé.
+    private static func looksLikeLimit(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return ["usage limit", "weekly limit", "hit your", "limit reached", "rate limit", "credit", "quota", "out of extra usage", "/upgrade"]
+            .contains { t.contains($0) }
     }
 
     // MARK: - Lecture des transcriptions
@@ -228,13 +265,15 @@ final class Summarizer: @unchecked Sendable {
         """
     }
 
-    private static func runClaude(_ url: URL, prompt: String) -> Result<String, SummaryFailure> {
+    /// Lance `claude -p`. `configDir` choisit le compte (CLAUDE_CONFIG_DIR) ; nil = compte par défaut.
+    private static func runClaude(_ url: URL, prompt: String, configDir: String?) -> Result<String, SummaryFailure> {
         let process = Process()
         process.executableURL = url
         process.arguments = ["-p", "--model", "sonnet", "--output-format", "text"]
         var env = ProcessInfo.processInfo.environment
         // Si l'app a été lancée depuis une session Claude Code, ces variables feraient refuser l'appel.
         for key in env.keys where key.hasPrefix("CLAUDE") { env.removeValue(forKey: key) }
+        if let configDir { env["CLAUDE_CONFIG_DIR"] = configDir }
         env["PATH"] = [url.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
             .joined(separator: ":")
         process.environment = env
