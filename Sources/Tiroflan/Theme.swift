@@ -101,6 +101,26 @@ enum Fmt {
     /// « janv. ».
     static func month(_ d: Date) -> String { formatter("MMM").string(from: d) }
 
+    /// « +3 h 30 », « -45 min », « ±0 » sous la minute.
+    static func signed(_ t: TimeInterval) -> String {
+        abs(t) < 60 ? "±0" : (t > 0 ? "+" : "-") + words(abs(t))
+    }
+
+    /// « 3,9 j », « 11 j ».
+    static func days(_ d: Double) -> String {
+        let rounded = (d * 10).rounded() / 10
+        let text = rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded).replacingOccurrences(of: ".", with: ",")
+        return text + " j"
+    }
+
+    /// « nov. 2026 ».
+    static func monthYear(_ d: Date) -> String { formatter("MMM yyyy").string(from: d) }
+
+    /// « S50 · 7 déc. » (numéro de semaine et lundi).
+    static func week(_ d: Date) -> String {
+        "S\(Calendar.fr.component(.weekOfYear, from: d)) · " + formatter("d MMM").string(from: d)
+    }
+
     /// 1re, 2e, 3e…
     static func ordinal(_ n: Int) -> String { n == 1 ? "1re" : "\(n)e" }
 
