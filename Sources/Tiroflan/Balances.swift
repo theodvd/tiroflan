@@ -8,6 +8,7 @@ struct WeekGap: Identifiable, Equatable {
     /// Lundi 00:00.
     let start: Date
     let done: TimeInterval
+    /// Objectif retenu pour la semaine (voir `Balances.countedTarget`) : 21 h pour une semaine de 3 jours.
     let target: TimeInterval
     var id: Date { start }
     /// Positif = avance, négatif = retard.
@@ -76,6 +77,18 @@ enum Balances {
         history.last { $0.from <= start }?.hours ?? 0
     }
 
+    /// Objectif retenu pour une semaine où `done` a été fait : le palier `hours`, relevé d'une journée (7 h) par
+    /// journée pleine faite au-delà, sans dépasser `maxHours`. Semaines de 2 à 3 jours (14 h, jusqu'à 21 h) :
+    /// 13 h → 14 h (-1 h), 20 h → 14 h (+6 h), 22 h → 21 h (+1 h). Sans plafond, ou palier à 0 h (semaine off),
+    /// le palier seul.
+    static func countedTarget(done: TimeInterval, hours: Double, maxHours: Double?) -> TimeInterval {
+        let low = hours * 3600
+        guard hours > 0, let maxHours, maxHours > hours else { return low }
+        let day = hoursPerBilledDay * 3600
+        let fullDays = (done / day).rounded(.down) * day
+        return min(max(fullDays, low), maxHours * 3600)
+    }
+
     static func weekStart(of date: Date) -> Date {
         Calendar.fr.dateInterval(of: .weekOfYear, for: date)?.start ?? Calendar.fr.startOfDay(for: date)
     }
@@ -95,18 +108,20 @@ enum Balances {
         guard let currentWeek = cal.dateInterval(of: .weekOfYear, for: date) else { return nil }
         let mine = sessions.filter { $0.clientID == client.id }
 
+        func gap(_ week: DateInterval) -> WeekGap {
+            let done = worked(mine, clientID: client.id, running: running, in: week)
+            return WeekGap(start: week.start, done: done,
+                           target: countedTarget(done: done, hours: targetHours(history, weekStarting: week.start),
+                                                 maxHours: client.weeklyMaxHours))
+        }
+
         var weeks: [WeekGap] = []
         var cursor = weekStart(of: first.from)
         while cursor < currentWeek.start, let week = cal.dateInterval(of: .weekOfYear, for: cursor) {
-            weeks.append(WeekGap(start: week.start,
-                                 done: worked(mine, clientID: client.id, running: running, in: week),
-                                 target: targetHours(history, weekStarting: week.start) * 3600))
+            weeks.append(gap(week))
             cursor = week.end
         }
-        let current = WeekGap(start: currentWeek.start,
-                              done: worked(mine, clientID: client.id, running: running, in: currentWeek),
-                              target: targetHours(history, weekStarting: currentWeek.start) * 3600)
-        return ObjectiveBalance(weeks: weeks, current: current)
+        return ObjectiveBalance(weeks: weeks, current: gap(currentWeek))
     }
 
     /// nil tant qu'aucune facture n'est déposée pour ce client. Un mois est rattaché à une facture

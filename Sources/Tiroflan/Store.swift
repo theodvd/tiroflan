@@ -962,9 +962,18 @@ final class Store: ObservableObject {
         return calendar.plannedSlots(calendarID: calID, clientName: c.name, from: max(date, week.start), to: week.end)
     }
 
+    /// Objectif de la semaine de `date` : le palier en vigueur (« Heures par semaine » tant qu'aucun palier
+    /// n'est posé). nil si le client n'a pas d'objectif cette semaine-là (aucun, ou palier à 0 h).
+    func weeklyHours(for clientID: UUID, at date: Date = Date()) -> Double? {
+        guard let c = client(clientID) else { return nil }
+        let hours = Balances.targetHours(Balances.targetHistory(for: c, sessions: data.sessions, now: date),
+                                         weekStarting: Balances.weekStart(of: date))
+        return hours > 0 ? hours : nil
+    }
+
     /// Décompte de la semaine : fait, planifié (partie à venir), objectif. nil si le client n'a pas d'objectif.
     func weekBalance(for clientID: UUID, at date: Date) -> WeekBalance? {
-        guard let hours = client(clientID)?.weeklyHours, hours > 0,
+        guard let hours = weeklyHours(for: clientID, at: date),
               let week = Calendar.fr.dateInterval(of: .weekOfYear, for: date) else { return nil }
         var done = data.sessions.filter { $0.clientID == clientID && week.contains($0.start) }.reduce(0) { $0 + $1.duration }
         if let r = data.running, r.clientID == clientID, week.contains(r.start) { done += elapsedRunning(at: date) }
@@ -1028,18 +1037,30 @@ final class Store: ObservableObject {
         commit()
     }
 
-    /// Objectif d'heures par semaine ; 0 ou moins le retire. Le changement vaut à partir de la semaine
-    /// en cours : les semaines passées gardent leur objectif dans `targetHistory`.
+    /// Objectif d'heures par semaine ; 0 ou moins le retire. Le changement pose (ou remplace) le palier de la
+    /// semaine en cours : les semaines passées gardent leur objectif, et les paliers déjà posés pour les semaines
+    /// à venir (ex. 0 h pour des vacances) restent en place.
     func setWeeklyHours(_ id: UUID, _ hours: Double) {
         guard let i = data.clients.firstIndex(where: { $0.id == id }) else { return }
         let value = hours > 0 ? min(60, hours) : nil
         let now = Date()
         var history = Balances.targetHistory(for: data.clients[i], sessions: data.sessions, now: now)
         let week = Balances.weekStart(of: now)
-        history.removeAll { $0.from >= week }
-        if value != nil || !history.isEmpty { history.append(WeeklyTarget(from: week, hours: value ?? 0)) }
+        history.removeAll { $0.from == week }
+        if value != nil || !history.isEmpty {
+            history.append(WeeklyTarget(from: week, hours: value ?? 0))
+            history.sort { $0.from < $1.from }
+        }
         data.clients[i].weeklyHours = value
         data.clients[i].targetHistory = history
+        commit()
+    }
+
+    /// Plafond des semaines variables (« Jusqu'à » dans les Réglages) ; un plafond qui ne dépasse pas l'objectif
+    /// de la semaine le retire (objectif fixe).
+    func setWeeklyMaxHours(_ id: UUID, _ hours: Double) {
+        guard let i = data.clients.firstIndex(where: { $0.id == id }) else { return }
+        data.clients[i].weeklyMaxHours = hours > (weeklyHours(for: id) ?? 0) ? min(60, hours) : nil
         commit()
     }
 

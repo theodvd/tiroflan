@@ -212,6 +212,11 @@ struct ClientBalances: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text("Objectif hebdo").font(.geist(13, .medium)).foregroundStyle(Theme.ink)
+                    .help(client.weeklyMaxHours == nil
+                          ? "Chaque semaine terminée : heures faites moins l'objectif."
+                          : "Chaque semaine terminée compte une journée (7 h) de plus par journée pleine faite au-delà de "
+                            + "l'objectif, jusqu'au plafond « Jusqu'à » des Réglages : avec 14 h jusqu'à 21 h, "
+                            + "20 h font +6 h et 22 h font +1 h.")
                 Text("avance \(Fmt.signed(o.carried))").font(.mono(12)).foregroundStyle(o.carried < -60 ? Theme.accent : Theme.ink)
                 Spacer()
                 Button(editingTargets ? "Fermer" : "Paliers") { editingTargets.toggle() }

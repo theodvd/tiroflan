@@ -318,7 +318,9 @@ struct BalanceLine: View {
                                     .foregroundStyle(Theme.muted)
                             }
                         }
-                        .help("Cumul des semaines terminées : heures faites moins objectif hebdo. Détail dans Historique > Soldes.")
+                        .help("Cumul des semaines terminées : heures faites moins l'objectif de chaque semaine "
+                              + "(une journée de plus par journée pleine faite, jusqu'au plafond « Jusqu'à »). "
+                              + "Détail dans Historique > Soldes.")
                     }
                     if let b = billing {
                         HStack(spacing: 6) {
