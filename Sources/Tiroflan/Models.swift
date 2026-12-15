@@ -22,6 +22,10 @@ struct Client: Codable, Identifiable, Hashable {
     /// Paliers de l'objectif hebdo dans le temps (ex. 21 h à partir du 6 oct., puis 14 h), pour cumuler
     /// l'avance ou le retard semaine par semaine. Vide = l'objectif actuel vaut depuis la première séance.
     var targetHistory: [WeeklyTarget]
+    /// Plafond des semaines variables (ex. 2 à 3 jours : objectif 14 h, jusqu'à 21 h). Pour les soldes, une semaine
+    /// compte une journée (7 h) de plus par journée pleine faite au-delà de l'objectif, sans dépasser ce plafond.
+    /// nil = objectif fixe.
+    var weeklyMaxHours: Double?
 
     init(id: UUID = UUID(), name: String, emailDomain: String = "", calendarID: String? = nil, weeklyHours: Double? = nil) {
         self.id = id
@@ -30,6 +34,7 @@ struct Client: Codable, Identifiable, Hashable {
         self.calendarID = calendarID
         self.weeklyHours = weeklyHours
         self.targetHistory = []
+        self.weeklyMaxHours = nil
     }
 
     init(from decoder: Decoder) throws {
@@ -40,6 +45,7 @@ struct Client: Codable, Identifiable, Hashable {
         calendarID = try c.decodeIfPresent(String.self, forKey: .calendarID)
         weeklyHours = try c.decodeIfPresent(Double.self, forKey: .weeklyHours)
         targetHistory = try c.decodeIfPresent([WeeklyTarget].self, forKey: .targetHistory) ?? []
+        weeklyMaxHours = try c.decodeIfPresent(Double.self, forKey: .weeklyMaxHours)
     }
 }
 

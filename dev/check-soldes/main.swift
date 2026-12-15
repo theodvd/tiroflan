@@ -1,11 +1,12 @@
 import Foundation
 
 // Contrôle des soldes sur de vraies données, sans lancer l'app ni rien écrire.
-// Arguments : data.json, client, paliers « AAAA-MM-JJ=heures » (facultatifs), puis les factures PDF.
-// Exemple : dev/check-soldes.sh ~/Library/Application\ Support/Tiroflan/data.json Tamtam 2026-10-05=21 2026-10-12=14 ~/PRO/Micro/factures/*.pdf
+// Arguments : data.json, client, paliers « AAAA-MM-JJ=heures » et plafond « max=heures » (facultatifs),
+// puis les factures PDF.
+// Exemple : dev/check-soldes.sh ~/Library/Application\ Support/Tiroflan/data.json Tamtam 2026-10-05=21 2026-10-12=14 max=21 ~/PRO/Micro/factures/*.pdf
 
 let args = Array(CommandLine.arguments.dropFirst())
-guard args.count >= 2 else { print("usage : data.json client [AAAA-MM-JJ=heures…] [factures.pdf…]"); exit(1) }
+guard args.count >= 2 else { print("usage : data.json client [AAAA-MM-JJ=heures…] [max=heures] [factures.pdf…]"); exit(1) }
 let decoder = JSONDecoder()
 decoder.dateDecodingStrategy = .iso8601
 var data = try decoder.decode(AppData.self, from: Data(contentsOf: URL(fileURLWithPath: args[0])))
@@ -31,11 +32,23 @@ for a in args.dropFirst(2) {
         case .failure(let f):
             print("Facture illisible \(a) : \(f.message)")
         }
+    } else if a.hasPrefix("max="), let h = Double(a.dropFirst(4)) {
+        data.clients[ci].weeklyMaxHours = h > 0 ? h : nil
     } else if let eq = a.firstIndex(of: "="), let d = day.date(from: String(a[..<eq])), let h = Double(a[a.index(after: eq)...]) {
         history.append(WeeklyTarget(from: Balances.weekStart(of: d), hours: h))
     }
 }
 if !history.isEmpty { data.clients[ci].targetHistory = history }
+
+// Règle des semaines variables, sur des cas connus (2 à 3 jours : 14 h, jusqu'à 21 h).
+for (done, expected) in [(13.0, -1.0), (14, 0), (20, 6), (21, 0), (22, 1), (30, 9)] {
+    let target = Balances.countedTarget(done: done * 3600, hours: 14, maxHours: 21)
+    if done * 3600 - target != expected * 3600 { print("ÉCHEC règle 2 à 3 jours : \(done) h donne \(Fmt.signed(done * 3600 - target))"); exit(1) }
+}
+for (hours, maxHours) in [(0.0, 21.0 as Double?), (21, 21), (14, nil)] where Balances.countedTarget(done: 25 * 3600, hours: hours, maxHours: maxHours) != hours * 3600 {
+    print("ÉCHEC objectif fixe : palier \(hours) h, plafond \(maxHours.map { "\($0)" } ?? "aucun")"); exit(1)
+}
+print("Règle 2 à 3 jours : cas connus OK")
 let client = data.clients[ci]
 let now = Date()
 

@@ -53,12 +53,30 @@ struct SettingsView: View {
                         .textFieldStyle(.plain)
                         .font(.mono(11))
                         .foregroundStyle(Theme.muted)
+                    let weekly = store.weeklyHours(for: c.id)
                     HStack(spacing: 8) {
                         Text("Heures par semaine").font(.geist(12)).foregroundStyle(Theme.muted)
                         Spacer()
-                        IconCircleButton(symbol: "minus", label: "Moins") { store.setWeeklyHours(c.id, (c.weeklyHours ?? 0) - 1) }
-                        Text(c.weeklyHours.map { "\(Int($0)) h" } ?? "aucun").font(.mono(12)).foregroundStyle(Theme.ink).frame(width: 52)
-                        IconCircleButton(symbol: "plus", label: "Plus") { store.setWeeklyHours(c.id, (c.weeklyHours ?? 0) + 1) }
+                        IconCircleButton(symbol: "minus", label: "Moins") { store.setWeeklyHours(c.id, (weekly ?? 0) - 1) }
+                        Text(weekly.map { "\(Int($0)) h" } ?? "aucun").font(.mono(12)).foregroundStyle(Theme.ink).frame(width: 52)
+                        IconCircleButton(symbol: "plus", label: "Plus") { store.setWeeklyHours(c.id, (weekly ?? 0) + 1) }
+                    }
+                    if let weekly {
+                        // Semaines variables : une journée (7 h) de plus par cran, « fixe » sous l'objectif.
+                        let ceiling = c.weeklyMaxHours.flatMap { $0 > weekly ? $0 : nil }
+                        HStack(spacing: 8) {
+                            Text("Jusqu'à").font(.geist(12)).foregroundStyle(Theme.muted)
+                            Spacer()
+                            IconCircleButton(symbol: "minus", label: "Moins") {
+                                store.setWeeklyMaxHours(c.id, (ceiling ?? weekly) - hoursPerBilledDay)
+                            }
+                            Text(ceiling.map { "\(Int($0)) h" } ?? "fixe").font(.mono(12)).foregroundStyle(Theme.ink).frame(width: 52)
+                            IconCircleButton(symbol: "plus", label: "Plus") {
+                                store.setWeeklyMaxHours(c.id, (ceiling ?? weekly) + hoursPerBilledDay)
+                            }
+                        }
+                        .help("Semaines de 2 à 3 jours : 14 h, jusqu'à 21 h. Pour les soldes, chaque journée pleine (7 h) "
+                              + "faite au-delà de l'objectif compte une journée de plus, sans dépasser ce plafond.")
                     }
                     if calendar.authorized {
                         HStack {
