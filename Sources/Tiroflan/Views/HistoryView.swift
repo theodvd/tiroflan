@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Historique : séances par jour, et suivi des objectifs (ce qui avance, ce qui bloque).
+/// Historique : séances par jour, suivi des objectifs (ce qui avance, ce qui bloque) et soldes d'heures.
 struct HistoryView: View {
     @ObservedObject var store: Store
     @State private var tab = 0
@@ -11,13 +11,22 @@ struct HistoryView: View {
             HStack(spacing: 18) {
                 tabButton("Séances", index: 0)
                 tabButton("Objectifs", index: 1)
+                tabButton("Soldes", index: 2)
                 Spacer()
                 if tab == 0 {
                     Button("+ Ajouter") { store.route = .edit(nil) }.buttonStyle(CapsuleStyle(kind: .outline, height: 30))
+                } else if tab == 2 {
+                    Button("+ Facture") { store.chooseInvoiceFile() }
+                        .buttonStyle(CapsuleStyle(kind: .outline, height: 30))
+                        .help("Déposer une facture envoyée (PDF). Tu peux aussi glisser le PDF sur l'icône de la barre des menus.")
                 }
             }
             ScrollView {
-                if tab == 0 { sessions } else { objectives }
+                switch tab {
+                case 0: sessions
+                case 1: objectives
+                default: balances
+                }
             }
             .frame(height: 440)
         }
@@ -113,6 +122,25 @@ struct HistoryView: View {
         }
     }
 
+    // MARK: Soldes
+
+    @ViewBuilder private var balances: some View {
+        let shown = store.clients.filter { c in
+            store.objectiveBalance(for: c.id, at: Date()) != nil || store.billingBalance(for: c.id, at: Date()) != nil
+        }
+        if shown.isEmpty {
+            Text("Règle un objectif d'heures par semaine dans les Réglages, ou dépose une facture envoyée (+ Facture), pour voir ton avance ou ton retard.")
+                .font(.geist(13))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                ForEach(shown) { c in ClientBalances(store: store, client: c) }
+            }
+        }
+    }
+
     /// Les blocages d'abord (les plus anciens en tête), puis ce qui avance, puis ce qui est terminé.
     private func order(_ a: ObjectiveRecord, _ b: ObjectiveRecord) -> Bool {
         func rank(_ s: ObjectiveStatus) -> Int { s == .bloque ? 0 : s == .avance ? 1 : 2 }
@@ -159,6 +187,144 @@ struct SessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+}
+
+/// Soldes d'un client : objectif hebdo (semaine par semaine, paliers modifiables) et facturé (mois par mois).
+struct ClientBalances: View {
+    @ObservedObject var store: Store
+    let client: Client
+    @State private var editingTargets = false
+
+    var body: some View {
+        let now = Date()
+        VStack(alignment: .leading, spacing: 14) {
+            MicroLabel(text: client.name)
+            if let o = store.objectiveBalance(for: client.id, at: now) { objective(o) }
+            if let b = store.billingBalance(for: client.id, at: now) { billing(b) }
+        }
+    }
+
+    // MARK: Objectif hebdo
+
+    private func objective(_ o: ObjectiveBalance) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text("Objectif hebdo").font(.geist(13, .medium)).foregroundStyle(Theme.ink)
+                Text("avance \(Fmt.signed(o.carried))").font(.mono(12)).foregroundStyle(o.carried < -60 ? Theme.accent : Theme.ink)
+                Spacer()
+                Button(editingTargets ? "Fermer" : "Paliers") { editingTargets.toggle() }
+                    .buttonStyle(CapsuleStyle(kind: .ghost, height: 26))
+                    .help("Objectif hebdo dans le temps (ex. 21 h puis 14 h, 0 h pour des vacances)")
+            }
+            .padding(.bottom, 4)
+            if editingTargets { targetEditor.padding(.bottom, 8) }
+            row(Fmt.week(o.current.start) + " · en cours", "\(Fmt.hm(o.current.done)) / \(Fmt.hours(o.current.target))",
+                o.current.target > 0 ? (o.stillNeeded == 0 ? "couverte" : "encore \(Fmt.words(o.stillNeeded))") : "", negative: false)
+            ForEach(o.weeks.suffix(16).reversed()) { w in
+                row(Fmt.week(w.start), "\(Fmt.hm(w.done)) / \(Fmt.hours(w.target))", Fmt.signed(w.gap), negative: w.gap < -60)
+            }
+        }
+    }
+
+    /// Paliers : « dès le [date] · 21 h », un par changement d'objectif.
+    private var targetEditor: some View {
+        let history = store.targetHistory(for: client.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(history.enumerated()), id: \.offset) { i, t in
+                HStack(spacing: 6) {
+                    Text("dès le").font(.geist(12)).foregroundStyle(Theme.muted)
+                    DatePicker("Début du palier", selection: Binding(get: { t.from }, set: { d in
+                        var h = history; h[i].from = d; store.setTargetHistory(client.id, h)
+                    }), displayedComponents: .date)
+                        .labelsHidden()
+                        .datePickerStyle(.field)
+                        .environment(\.locale, Fmt.fr)
+                        .frame(width: 96)
+                    Spacer(minLength: 4)
+                    IconCircleButton(symbol: "minus", label: "Moins") {
+                        var h = history; h[i].hours = max(0, h[i].hours - 1); store.setTargetHistory(client.id, h)
+                    }
+                    Text("\(Int(t.hours)) h").font(.mono(12)).foregroundStyle(Theme.ink).frame(width: 36)
+                    IconCircleButton(symbol: "plus", label: "Plus") {
+                        var h = history; h[i].hours += 1; store.setTargetHistory(client.id, h)
+                    }
+                    Button {
+                        var h = history; h.remove(at: i); store.setTargetHistory(client.id, h)
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Supprimer ce palier")
+                }
+            }
+            Button("+ Palier cette semaine") {
+                var h = history
+                h.append(WeeklyTarget(from: Balances.weekStart(of: Date()), hours: h.last?.hours ?? 0))
+                store.setTargetHistory(client.id, h)
+            }
+            .buttonStyle(CapsuleStyle(kind: .outline, height: 28))
+        }
+        .padding(10)
+        .fieldBox()
+    }
+
+    // MARK: Facturé
+
+    private func billing(_ b: BillingBalance) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text("Facturé").font(.geist(13, .medium)).foregroundStyle(Theme.ink)
+                Text("avance \(Fmt.signed(b.carried))").font(.mono(12)).foregroundStyle(b.carried < -60 ? Theme.accent : Theme.ink)
+                Spacer()
+                Text("1 j = \(Int(hoursPerBilledDay)) h").font(.mono(11)).foregroundStyle(Theme.faint)
+            }
+            .padding(.bottom, 4)
+            ForEach(b.months.reversed()) { m in
+                if let days = m.billedDays, let gap = m.gap {
+                    row(Fmt.monthYear(m.start), "\(Fmt.hm(m.done)) / \(Fmt.days(days))", Fmt.signed(gap), negative: gap < -60)
+                    ForEach(m.invoices) { inv in invoiceRow(inv) }
+                } else {
+                    row(Fmt.monthYear(m.start) + (m.isCurrent ? " · en cours" : ""), Fmt.hm(m.done),
+                        "à facturer \(Fmt.days(m.doneDays))", negative: false)
+                }
+            }
+        }
+    }
+
+    private func invoiceRow(_ inv: InvoiceRecord) -> some View {
+        HStack(spacing: 8) {
+            Button { store.openInvoice(inv.id) } label: {
+                Text("Facture \(inv.id) · \(Fmt.days(inv.days))").font(.geist(12)).foregroundStyle(Theme.muted).underline(inv.fileName != nil)
+            }
+            .buttonStyle(.plain)
+            .disabled(inv.fileName == nil)
+            .help("Ouvrir le PDF")
+            Spacer()
+            Button { store.deleteInvoice(inv.id) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.faint)
+                    .frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Retirer la facture \(inv.id)")
+            .help("Retirer cette facture du solde")
+        }
+        .padding(.leading, 12)
+    }
+
+    private func row(_ label: String, _ value: String, _ trailing: String, negative: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.geist(12)).foregroundStyle(Theme.muted).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(value).font(.mono(12)).foregroundStyle(Theme.ink)
+            Text(trailing).font(.mono(12)).foregroundStyle(negative ? Theme.accent : Theme.muted)
+                .frame(width: 96, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.vertical, 4)
         .overlay(alignment: .bottom) { Hairline() }
     }
 }

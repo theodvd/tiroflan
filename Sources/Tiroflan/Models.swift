@@ -19,6 +19,9 @@ struct Client: Codable, Identifiable, Hashable {
     var calendarID: String?
     /// Heures à faire par semaine (ex. 21 pour Tamtam) ; nil = pas d'objectif, pas de décompte.
     var weeklyHours: Double?
+    /// Paliers de l'objectif hebdo dans le temps (ex. 21 h à partir du 6 oct., puis 14 h), pour cumuler
+    /// l'avance ou le retard semaine par semaine. Vide = l'objectif actuel vaut depuis la première séance.
+    var targetHistory: [WeeklyTarget]
 
     init(id: UUID = UUID(), name: String, emailDomain: String = "", calendarID: String? = nil, weeklyHours: Double? = nil) {
         self.id = id
@@ -26,6 +29,7 @@ struct Client: Codable, Identifiable, Hashable {
         self.emailDomain = emailDomain
         self.calendarID = calendarID
         self.weeklyHours = weeklyHours
+        self.targetHistory = []
     }
 
     init(from decoder: Decoder) throws {
@@ -35,7 +39,29 @@ struct Client: Codable, Identifiable, Hashable {
         emailDomain = try c.decodeIfPresent(String.self, forKey: .emailDomain) ?? ""
         calendarID = try c.decodeIfPresent(String.self, forKey: .calendarID)
         weeklyHours = try c.decodeIfPresent(Double.self, forKey: .weeklyHours)
+        targetHistory = try c.decodeIfPresent([WeeklyTarget].self, forKey: .targetHistory) ?? []
     }
+}
+
+/// Palier de l'objectif hebdo : `hours` heures par semaine à partir de la semaine qui commence à `from`.
+struct WeeklyTarget: Codable, Hashable {
+    /// Lundi 00:00 de la première semaine concernée.
+    var from: Date
+    /// 0 = pas d'objectif cette semaine-là (vacances) : la semaine ne creuse pas de retard.
+    var hours: Double
+}
+
+/// Facture déposée dans Tiroflan : les jours facturés à un client, pour comparer aux heures faites.
+struct InvoiceRecord: Codable, Identifiable, Hashable {
+    /// Numéro de la facture (ex. « 2026-003 ») : déposer deux fois la même la remplace.
+    var id: String
+    var clientID: UUID
+    var periodStart: Date
+    var periodEnd: Date
+    var days: Double
+    /// Copie du PDF dans le dossier factures/ de Tiroflan.
+    var fileName: String?
+    var added: Date
 }
 
 /// État d'un objectif tel que Claude le déduit d'une séance.
@@ -204,6 +230,8 @@ struct AppData: Codable {
     /// Séances dont l'événement a été supprimé dans l'agenda : plus comptées, gardées ici en cas d'erreur.
     /// Une séance revient si son événement réapparaît.
     var trash: [Session]
+    /// Factures déposées (jours facturés par client et par mois).
+    var invoices: [InvoiceRecord]
 
     /// Données de départ : Tamtam (premier client freelance) et Perso.
     static func initial() -> AppData {
@@ -214,7 +242,7 @@ struct AppData: Codable {
     }
 
     init(clients: [Client], sessions: [Session], objectives: [ObjectiveRecord], running: RunningTimer?,
-         selectedClientID: UUID?, settings: Preferences, trash: [Session] = []) {
+         selectedClientID: UUID?, settings: Preferences, trash: [Session] = [], invoices: [InvoiceRecord] = []) {
         self.clients = clients
         self.sessions = sessions
         self.objectives = objectives
@@ -222,6 +250,7 @@ struct AppData: Codable {
         self.selectedClientID = selectedClientID
         self.settings = settings
         self.trash = trash
+        self.invoices = invoices
     }
 
     init(from decoder: Decoder) throws {
@@ -233,6 +262,7 @@ struct AppData: Codable {
         selectedClientID = try c.decodeIfPresent(UUID.self, forKey: .selectedClientID)
         settings = try c.decodeIfPresent(Preferences.self, forKey: .settings) ?? Preferences()
         trash = try c.decodeIfPresent([Session].self, forKey: .trash) ?? []
+        invoices = try c.decodeIfPresent([InvoiceRecord].self, forKey: .invoices) ?? []
     }
 }
 

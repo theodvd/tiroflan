@@ -1,6 +1,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Point d'entrée : icône dans la barre des menus, panneau, battement toutes les 15 s.
 @MainActor
@@ -21,6 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePanel)
         statusItem.button?.imagePosition = .imageLeading
+        // Une facture PDF glissée sur l'icône est lue puis proposée à la validation (voir Store.importInvoice).
+        if let window = statusItem.button?.window {
+            window.registerForDraggedTypes([.fileURL])
+            window.delegate = self
+        }
 
         panel.setRoot(PanelRoot(store: store, calendar: calendar) { [weak self] size in
             self?.panel.resize(to: size)
@@ -156,5 +162,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 button.toolTip = "Tiroflan · séance à valider"
             }
         }
+    }
+}
+
+// MARK: - Facture glissée sur l'icône
+
+extension AppDelegate: NSWindowDelegate, NSDraggingDestination {
+    /// PDF du glisser en cours, s'il y en a un.
+    private func droppedPDF(_ info: NSDraggingInfo) -> URL? {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true,
+            .urlReadingContentsConformToTypes: [UTType.pdf.identifier],
+        ]
+        return (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL])?.first
+    }
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedPDF(sender) == nil ? [] : .copy
+    }
+
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let url = droppedPDF(sender) else { return false }
+        store.importInvoice(from: url)
+        return true
     }
 }

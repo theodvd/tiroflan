@@ -12,6 +12,7 @@ struct MainView: View {
             TimerBlock(store: store)
             TotalsRow(store: store)
             WeekLine(store: store, calendar: calendar)
+            BalanceLine(store: store)
             agenda
             activity
             footer
@@ -47,6 +48,19 @@ struct MainView: View {
     // MARK: Bandeaux (séance à valider, absence)
 
     @ViewBuilder private var banners: some View {
+        if let invoice = store.pendingInvoice {
+            InvoiceBanner(store: store, invoice: invoice)
+        }
+        if let message = store.invoiceMessage {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Facture non lue").font(.geist(13, .medium)).foregroundStyle(Theme.ink)
+                Text(message).font(.geist(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                Button("OK") { store.cancelInvoice() }.buttonStyle(CapsuleStyle(kind: .outline, height: 30))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fieldBox()
+        }
         if let pending = store.pendingReviews.first {
             Button { store.beginReview(pending.id) } label: {
                 HStack(spacing: 10) {
@@ -281,6 +295,88 @@ struct WeekLine: View {
                 .padding(.top, -8)
             }
         }
+    }
+}
+
+/// Soldes du client sélectionné : avance sur l'objectif hebdo (semaines terminées) et sur le facturé.
+struct BalanceLine: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { ctx in
+            let id = store.currentClientID
+            let objective = store.objectiveBalance(for: id, at: ctx.date)
+            let billing = store.billingBalance(for: id, at: ctx.date)
+            if (objective.map { !$0.weeks.isEmpty } ?? false) || billing != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let o = objective, !o.weeks.isEmpty {
+                        HStack(spacing: 6) {
+                            Text("Avance objectif \(Fmt.signed(o.carried))").foregroundStyle(Theme.ink)
+                            Spacer(minLength: 4)
+                            if o.current.target > 0 {
+                                Text(o.stillNeeded == 0 ? "semaine couverte" : "encore \(Fmt.words(o.stillNeeded)) avec l'avance")
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .help("Cumul des semaines terminées : heures faites moins objectif hebdo. Détail dans Historique > Soldes.")
+                    }
+                    if let b = billing {
+                        HStack(spacing: 6) {
+                            Text("Avance facturé \(Fmt.signed(b.carried))").foregroundStyle(Theme.ink)
+                            Spacer(minLength: 4)
+                            if let m = b.firstUnbilled {
+                                Text("\(Fmt.monthYear(m.start)) à facturer \(Fmt.days(m.doneDays))").foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .help("Mois facturés : heures faites moins jours facturés × \(Int(hoursPerBilledDay)) h. Détail dans Historique > Soldes.")
+                    }
+                }
+                .font(.geist(12))
+                .lineLimit(1)
+                .padding(.top, -12)
+                .onTapGesture { store.route = .history }
+            }
+        }
+    }
+}
+
+/// Validation d'une facture lue dans un PDF : ce qui a été lu, le client, Enregistrer ou Annuler.
+struct InvoiceBanner: View {
+    @ObservedObject var store: Store
+    let invoice: ParsedInvoice
+    @State private var clientID: UUID?
+
+    var body: some View {
+        let chosen = clientID ?? invoice.clientID
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Facture \(invoice.number) · \(Fmt.days(invoice.days))")
+                .font(.geist(13, .medium))
+                .foregroundStyle(Theme.ink)
+            Text("Du \(Fmt.dayShort(invoice.periodStart)) au \(Fmt.dayShort(invoice.periodEnd)), comptée en \(Fmt.monthYear(invoice.periodStart))."
+                 + (store.invoiceExists(invoice.number) ? " Remplace celle déjà enregistrée." : ""))
+                .font(.geist(12))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Client").font(.geist(12)).foregroundStyle(Theme.muted)
+                Spacer()
+                Picker("Client", selection: Binding<UUID?>(get: { chosen }, set: { clientID = $0 })) {
+                    if chosen == nil { Text("À choisir").tag(UUID?.none) }
+                    ForEach(store.clients) { c in Text(c.name).tag(UUID?.some(c.id)) }
+                }
+                .labelsHidden()
+                .frame(width: 170)
+            }
+            HStack(spacing: 8) {
+                Button("Enregistrer") { if let chosen { store.confirmInvoice(clientID: chosen) } }
+                    .buttonStyle(CapsuleStyle(kind: .ink, height: 30))
+                    .disabled(chosen == nil)
+                Button("Annuler") { store.cancelInvoice() }.buttonStyle(CapsuleStyle(kind: .outline, height: 30))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fieldBox()
     }
 }
 

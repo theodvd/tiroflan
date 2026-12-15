@@ -109,6 +109,10 @@ macOS peut redemander l'accès à l'agenda après une compilation : c'est normal
 - **Absences** : après 15 min sans activité, Tiroflan propose de retirer ce temps (la séance est coupée en deux blocs). Sans réponse, le temps reste compté.
 - **Créneaux planifiés** : un événement de l'agenda du client dont le titre commence par le nom du client (ex. « tamtam »), sans invités, compte comme temps prévu dans le décompte de la semaine. La séance réelle le remplace.
 - **L'agenda fait foi** : un bloc déplacé, raccourci ou supprimé dans Google Agenda met la séance à jour dans Tiroflan.
+- **Soldes** (sous le décompte de la semaine, détail dans Historique > Soldes) : deux compteurs par client.
+  - **Avance objectif** : cumul, semaine terminée par semaine terminée, des heures faites moins l'objectif hebdo, et ce qu'il reste à faire cette semaine en puisant dans cette avance. L'objectif a des paliers (bouton « Paliers » : ex. 21 h dès le 5 oct., 14 h dès le 12 oct., 0 h pour des vacances) ; changer « Heures par semaine » dans les Réglages crée un palier à partir de la semaine en cours.
+  - **Avance facturé** : pour chaque mois facturé, heures faites moins jours facturés × 7 h, et ce qu'il reste à facturer (en jours) pour le mois pas encore facturé. Une facture compte dans le mois où commence sa période ; tout le mois est compté, week-ends hors période compris.
+  - **Déposer une facture** : glisser le PDF sur l'icône de la barre des menus, ou Historique > Soldes > « + Facture ». Tiroflan lit le numéro, la période et les lignes en « jour » (un billet de train est ignoré), reconnaît le client à son nom, puis attend « Enregistrer ». Le PDF est copié dans `factures/` ; même numéro = remplacement.
 
 ## Compiler
 
@@ -126,6 +130,7 @@ macOS peut redemander l'accès à l'agenda après une compilation : c'est normal
 - Choix de l'agenda d'un client : celui imposé dans les Réglages, sinon un agenda qui porte le nom du client, sinon l'agenda principal du compte de son domaine (`prenom@tamtam.ai`), sinon l'agenda par défaut (voir `Store.calendarID(for:)`).
 - Synchro entre Mac : uniquement via les événements « noté avec Tiroflan » des agendas clients (voir `Store.syncFromCalendar`).
 - Créneaux planifiés : un événement de l'agenda du client dont le titre commence par le nom du client (« tamtam »), sans invités et sans repère Tiroflan. En fin de chrono, ou à l'ajout d'une séance à la main, la séance réelle les remplace (voir `Store.replacePlannedSlots`).
+- Soldes : calculs dans `Balances.swift` (sans agenda ni interface), lecture des PDF dans `Invoices.swift` (PDFKit). Contrôle sur de vraies données, sans rien écrire : `dev/check-soldes.sh <data.json> Tamtam 2026-10-05=21 2026-10-12=14 ~/PRO/Micro/factures/*.pdf`. Une journée facturée vaut `hoursPerBilledDay` (7 h).
 - Objectif hebdo : « Heures par semaine » dans les réglages du client. Si une séance est plus courte que le créneau qu'elle remplace, Tiroflan propose d'allonger le prochain créneau de la semaine qui ne chevauche aucun événement (tous agendas visibles). Le manque est plafonné par ce qui reste à caser dans la semaine.
 - Séance ajoutée à la main sans note : le résumé Claude est rédigé en arrière-plan d'après les conversations Claude Code du créneau.
 - Résumés : le prompt nomme la personne par le prénom de la session macOS (`Summarizer.userFirstName`).

@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Écran affiché dans le panneau.
 enum Route: Equatable {
@@ -46,6 +47,10 @@ final class Store: ObservableObject {
     @Published private(set) var armedEventIDs: Set<String> = []
     /// Proposition d'allonger un créneau planifié, après une séance plus courte que prévu.
     @Published private(set) var extensionProposal: ExtensionProposal?
+    /// Facture lue dans un PDF, en attente de validation (bandeau du panneau).
+    @Published var pendingInvoice: ParsedInvoice?
+    /// Message après un dépôt de facture raté (PDF illisible, période introuvable…).
+    @Published var invoiceMessage: String?
 
     let calendar: CalendarService
     var notifier: Notifier?
@@ -1023,11 +1028,126 @@ final class Store: ObservableObject {
         commit()
     }
 
-    /// Objectif d'heures par semaine ; 0 ou moins le retire.
+    /// Objectif d'heures par semaine ; 0 ou moins le retire. Le changement vaut à partir de la semaine
+    /// en cours : les semaines passées gardent leur objectif dans `targetHistory`.
     func setWeeklyHours(_ id: UUID, _ hours: Double) {
         guard let i = data.clients.firstIndex(where: { $0.id == id }) else { return }
-        data.clients[i].weeklyHours = hours > 0 ? min(60, hours) : nil
+        let value = hours > 0 ? min(60, hours) : nil
+        let now = Date()
+        var history = Balances.targetHistory(for: data.clients[i], sessions: data.sessions, now: now)
+        let week = Balances.weekStart(of: now)
+        history.removeAll { $0.from >= week }
+        if value != nil || !history.isEmpty { history.append(WeeklyTarget(from: week, hours: value ?? 0)) }
+        data.clients[i].weeklyHours = value
+        data.clients[i].targetHistory = history
         commit()
+    }
+
+    /// Remplace les paliers de l'objectif (page Soldes). Chaque date est ramenée au lundi de sa semaine,
+    /// un seul palier par semaine ; l'objectif actuel suit le palier en vigueur cette semaine.
+    func setTargetHistory(_ id: UUID, _ history: [WeeklyTarget]) {
+        guard let i = data.clients.firstIndex(where: { $0.id == id }) else { return }
+        var byWeek: [Date: Double] = [:]
+        for t in history { byWeek[Balances.weekStart(of: t.from)] = max(0, min(60, t.hours)) }
+        let clean = byWeek.map { WeeklyTarget(from: $0.key, hours: $0.value) }.sorted { $0.from < $1.from }
+        data.clients[i].targetHistory = clean
+        let now = Balances.targetHours(clean, weekStarting: Balances.weekStart(of: Date()))
+        data.clients[i].weeklyHours = now > 0 ? now : nil
+        commit()
+    }
+
+    // MARK: - Soldes (avance sur l'objectif, avance sur le facturé)
+
+    private func runningSlice(at date: Date) -> RunningSlice? {
+        data.running.map { RunningSlice(clientID: $0.clientID, start: $0.start, elapsed: elapsedRunning(at: date)) }
+    }
+
+    func targetHistory(for clientID: UUID) -> [WeeklyTarget] {
+        guard let c = client(clientID) else { return [] }
+        return Balances.targetHistory(for: c, sessions: data.sessions, now: Date())
+    }
+
+    func objectiveBalance(for clientID: UUID, at date: Date) -> ObjectiveBalance? {
+        guard let c = client(clientID) else { return nil }
+        return Balances.objective(client: c, sessions: data.sessions, running: runningSlice(at: date), at: date)
+    }
+
+    func billingBalance(for clientID: UUID, at date: Date) -> BillingBalance? {
+        guard let c = client(clientID) else { return nil }
+        return Balances.billing(client: c, sessions: data.sessions, invoices: data.invoices,
+                                running: runningSlice(at: date), at: date)
+    }
+
+    /// Sélecteur de fichier pour déposer une facture PDF. Le panneau se ferme pendant le choix
+    /// et se rouvre sur la validation.
+    func chooseInvoiceFile() {
+        let open = NSOpenPanel()
+        open.allowedContentTypes = [.pdf]
+        open.allowsMultipleSelection = false
+        open.message = "Choisis la facture envoyée (PDF)"
+        open.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PRO/Micro/factures")
+        NSApp.activate()
+        guard open.runModal() == .OK, let url = open.url else { return }
+        importInvoice(from: url)
+    }
+
+    /// Lit une facture (sélecteur ou PDF glissé sur l'icône) et ouvre le bandeau de validation.
+    func importInvoice(from url: URL) {
+        switch InvoiceReader.read(url, clients: data.clients) {
+        case .success(let parsed):
+            pendingInvoice = parsed
+            invoiceMessage = nil
+        case .failure(let f):
+            pendingInvoice = nil
+            invoiceMessage = "\(url.lastPathComponent) : \(f.message)"
+        }
+        route = .main
+        onRequestPanel?()
+    }
+
+    /// Enregistre la facture validée et copie son PDF dans factures/. Même numéro = remplacement.
+    func confirmInvoice(clientID: UUID) {
+        guard let p = pendingInvoice else { return }
+        let dir = supportDir.appendingPathComponent("factures", isDirectory: true)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileName = p.number.replacingOccurrences(of: "/", with: "-") + ".pdf"
+        let target = dir.appendingPathComponent(fileName)
+        var copied: String?
+        if p.source.standardizedFileURL == target.standardizedFileURL {
+            copied = fileName
+        } else {
+            try? fm.removeItem(at: target)
+            if (try? fm.copyItem(at: p.source, to: target)) != nil { copied = fileName }
+        }
+        data.invoices.removeAll { $0.id == p.number }
+        data.invoices.append(InvoiceRecord(id: p.number, clientID: clientID, periodStart: p.periodStart,
+                                           periodEnd: p.periodEnd, days: p.days, fileName: copied, added: Date()))
+        data.invoices.sort { $0.periodStart < $1.periodStart }
+        pendingInvoice = nil
+        commit()
+    }
+
+    func cancelInvoice() {
+        pendingInvoice = nil
+        invoiceMessage = nil
+    }
+
+    func invoiceExists(_ number: String) -> Bool { data.invoices.contains { $0.id == number } }
+
+    /// Retire une facture du solde (sa copie PDF dans factures/ part avec ; l'original n'est pas touché).
+    func deleteInvoice(_ number: String) {
+        guard let i = data.invoices.firstIndex(where: { $0.id == number }) else { return }
+        if let name = data.invoices[i].fileName {
+            try? FileManager.default.removeItem(at: supportDir.appendingPathComponent("factures/\(name)"))
+        }
+        data.invoices.remove(at: i)
+        commit()
+    }
+
+    func openInvoice(_ number: String) {
+        guard let name = data.invoices.first(where: { $0.id == number })?.fileName else { return }
+        NSWorkspace.shared.open(supportDir.appendingPathComponent("factures/\(name)"))
     }
 
     func canRemoveClient(_ id: UUID) -> Bool {
